@@ -67,6 +67,20 @@ python3 quark_aria2.py -c "your_cookie_here" https://pan.quark.cn/s/xxxxx
 
 ## Usage
 
+### Desktop app
+
+After setting up your Quark sign-in, launch the app with
+`./venv/bin/python quark_gui.py` from the project folder. The app uses Tkinter,
+`httpx`, and `aria2c`.
+
+Paste a share link, choose an output folder and connection count, then click
+**Download**. **Compare speeds** uses the largest file in the share to measure
+average throughput with one connection and with your selected count. Each run
+lasts up to 15 seconds, and the app deletes the temporary files afterward.
+Speeds are in MiB/s and the percentage shows the change from one connection.
+
+### Command line
+
 ```bash
 # Basic download (16 connections, to ./downloads)
 python3 quark_aria2.py https://pan.quark.cn/s/xxxxx
@@ -74,8 +88,8 @@ python3 quark_aria2.py https://pan.quark.cn/s/xxxxx
 # Specify output directory
 python3 quark_aria2.py https://pan.quark.cn/s/xxxxx ~/downloads
 
-# More connections for potentially faster speed
-python3 quark_aria2.py -n 32 https://pan.quark.cn/s/xxxxx
+# Choose a connection count
+python3 quark_aria2.py -n 8 https://pan.quark.cn/s/xxxxx
 
 # With password-protected link
 python3 quark_aria2.py "https://pan.quark.cn/s/xxxxx?pwd=1234"

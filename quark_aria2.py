@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Quark Cloud Drive downloader with aria2 multi-threading."""
 import re, os, sys, subprocess, ast, argparse
+from collections import deque
 from urllib.parse import urlparse, parse_qs
 import httpx
 
 QUARK_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             "(KHTML, like Gecko) quark-cloud-drive/2.5.56 Chrome/100.0.4896.160 "
             "Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch")
+
+
+def report_to_terminal(message):
+    print(message, file=sys.stderr)
 
 
 def load_cookie(cookie_file=None, cookie_env=None):
@@ -50,7 +55,52 @@ def parse_share_url(url):
     return pwd_id, password
 
 
-def get_download_info(share_url, cookie_str):
+def list_share_files(client, params, headers, report=report_to_terminal):
+    """List files in the share root and any folders inside it."""
+    folders = deque(['0'])
+    files = []
+    is_owner = False
+    page_size = 50
+
+    while folders:
+        folder_id = folders.popleft()
+        page = 1
+        listed = 0
+        while True:
+            response = client.get(
+                'https://drive-pc.quark.cn/1/clouddrive/share/sharepage/detail',
+                params={**params, 'pdir_fid': folder_id, '_page': page,
+                        '_size': page_size, '_fetch_total': '1'},
+                headers=headers, timeout=30).json()
+            if response.get('status') != 200:
+                report(f'[-] Failed to get file list: {response.get("message", "unknown")}')
+                sys.exit(1)
+
+            data = response.get('data') or {}
+            if folder_id == '0' and page == 1:
+                is_owner = data.get('is_owner', False)
+
+            entries = data.get('list') or data.get('filelist') or []
+            for entry in entries:
+                if entry.get('dir'):
+                    folders.append(entry['fid'])
+                else:
+                    files.append(entry)
+
+            listed += len(entries)
+            total = (response.get('metadata') or {}).get('_total')
+            if not entries:
+                break
+            if total is not None and listed >= total:
+                break
+            if total is None and len(entries) < page_size:
+                break
+            page += 1
+
+    return files, is_owner
+
+
+def get_download_info(share_url, cookie_str, *, report=report_to_terminal, save_to_drive=True):
     """
     Call Quark API to get download URLs from a share link.
     Returns list of {name, size, url} dicts.
@@ -67,7 +117,7 @@ def get_download_info(share_url, cookie_str):
     }
 
     # Step 1: get stoken (share access token)
-    print('[*] Getting share token...', file=sys.stderr)
+    report('[*] Getting share token...')
     with httpx.Client() as c:
         r = c.post(
             'https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token',
@@ -75,7 +125,7 @@ def get_download_info(share_url, cookie_str):
             params=params, headers=headers, timeout=30)
         j = r.json()
         if j.get('status') != 200:
-            print(f'[-] Failed to get share token: {j.get("message", "unknown")}', file=sys.stderr)
+            report(f'[-] Failed to get share token: {j.get("message", "unknown")}')
             sys.exit(1)
         stoken_data = j.get('data', {})
         stoken = stoken_data.get('stoken')
@@ -83,34 +133,24 @@ def get_download_info(share_url, cookie_str):
             stoken = stoken.get('token', '')
 
     # Step 2: get file list
-    print('[*] Fetching file list...', file=sys.stderr)
-    params2 = {**params, 'pwd_id': pwd_id, 'stoken': stoken,
-               'force': '0', 'page': '1', 'size': '200'}
+    report('[*] Fetching file list...')
+    share_params = {**params, 'pwd_id': pwd_id, 'stoken': stoken, 'force': '0'}
     with httpx.Client() as c:
-        r = c.get(
-            'https://drive-pc.quark.cn/1/clouddrive/share/sharepage/detail',
-            params=params2, headers=headers, timeout=30)
-        j = r.json()
-        if j.get('status') != 200:
-            print(f'[-] Failed to get file list: {j.get("message", "unknown")}', file=sys.stderr)
-            sys.exit(1)
-        data = j.get('data', {})
-        flist = data.get('list', []) or data.get('filelist', [])
+        flist, is_owner = list_share_files(c, share_params, headers, report)
 
     if not flist:
-        print('[-] No files found in this share link.', file=sys.stderr)
+        report('[-] No files found in this share link.')
         sys.exit(1)
 
     for f in flist:
         size_mb = f.get('size', 0) / 1024 / 1024
-        print(f'    {f["file_name"]} ({size_mb:.1f} MB)', file=sys.stderr)
+        report(f'    {f["file_name"]} ({size_mb:.1f} MB)')
 
     fid_list = [f['fid'] for f in flist]
-    is_owner = data.get('is_owner', 0)
 
     # Step 3: save to own drive if not already owned
-    if not is_owner:
-        print('[*] Saving to your cloud drive...', file=sys.stderr)
+    if not is_owner and save_to_drive:
+        report('[*] Saving to your cloud drive...')
         with httpx.Client() as c:
             c.post(
                 'https://drive-pc.quark.cn/1/clouddrive/share/sharepage/save',
@@ -127,14 +167,16 @@ def get_download_info(share_url, cookie_str):
                 params=params, headers=headers, timeout=30)
             j = r.json()
             if j.get('code') == 23018 and attempt == 0:
-                print('[*] Download size limit hit, retrying...', file=sys.stderr)
+                report('[*] Download size limit hit, retrying...')
                 continue
             if j.get('status') != 200:
-                print(f'[-] Failed to get download URL: {j.get("message", "unknown")}', file=sys.stderr)
-                print('    This may be a free account size limit.', file=sys.stderr)
+                report(f'[-] Failed to get download URL: {j.get("message", "unknown")}')
                 sys.exit(1)
 
-            items = j.get('data', [])
+            items = [item for item in (j.get('data') or []) if item.get('download_url')]
+            if len(items) != len(fid_list):
+                report(f'[-] Quark returned download URLs for {len(items)} of {len(fid_list)} files.')
+                sys.exit(1)
             result = []
             for item in items:
                 result.append({
@@ -144,32 +186,33 @@ def get_download_info(share_url, cookie_str):
                 })
             return result
 
-    print('[-] Failed to get download URL after retry.', file=sys.stderr)
+    report('[-] Failed to get download URL after retry.')
     sys.exit(1)
+
+
+def aria2_options(file_info, out_dir, connections, cookie_str):
+    return {
+        'max-connection-per-server': str(connections),
+        'split': str(connections),
+        'max-tries': '5',
+        'retry-wait': '3',
+        'continue': 'true',
+        'header': [f'User-Agent: {QUARK_UA}', f'Cookie: {cookie_str}', 'Referer: https://pan.quark.cn/'],
+        'dir': str(out_dir),
+        'out': file_info['name'],
+    }
 
 
 def download_with_aria2(file_info, out_dir, connections, cookie_str):
     """Download a single file using aria2."""
-    name = file_info['name']
-    dl_url = file_info['url']
     size_mb = round(file_info['size'] / 1024 / 1024, 1) if file_info['size'] else 0
-    print(f'\n[+] Downloading: {name} ({size_mb} MB)', file=sys.stderr)
+    print(f'\n[+] Downloading: {file_info["name"]} ({size_mb} MB)', file=sys.stderr)
 
-    cmd = [
-        'aria2c',
-        '-x', str(connections),
-        '-s', str(connections),
-        '--max-tries=5',
-        '--retry-wait=3',
-        '--continue=true',
-        '--header', f'User-Agent: {QUARK_UA}',
-        '--header', f'Cookie: {cookie_str}',
-        '--header', 'Referer: https://pan.quark.cn/',
-        '-d', out_dir,
-        '-o', name,
-        dl_url,
-    ]
-    subprocess.run(cmd, check=True)
+    command = ['aria2c']
+    for option, values in aria2_options(file_info, out_dir, connections, cookie_str).items():
+        for value in values if isinstance(values, list) else [values]:
+            command.append(f'--{option}={value}')
+    subprocess.run([*command, file_info['url']], check=True)
 
 
 def main():
@@ -180,7 +223,7 @@ def main():
 Examples:
   %(prog)s https://pan.quark.cn/s/xxxxx
   %(prog)s https://pan.quark.cn/s/xxxxx ~/downloads
-  %(prog)s -n 32 https://pan.quark.cn/s/xxxxx ~/downloads
+  %(prog)s -n 8 https://pan.quark.cn/s/xxxxx ~/downloads
   QUARK_COOKIE="xxx" %(prog)s https://pan.quark.cn/s/xxxxx
 
 Cookie setup:
