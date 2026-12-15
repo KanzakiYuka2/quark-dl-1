@@ -28,15 +28,15 @@ fi
 echo "[OK] aria2c: $(aria2c --version | head -1)"
 
 # Create virtual environment
-if [ ! -d "venv" ]; then
+VENV_DIR="${QUARK_VENV_DIR:-$HOME/.venvs/quark-dl}"
+if [ ! -d "$VENV_DIR" ]; then
     echo "[*] Creating virtual environment..."
-    python3 -m venv venv
+    python3 -m venv "$VENV_DIR"
 fi
 
 # Install Python dependencies
 echo "[*] Installing Python dependencies..."
-source venv/bin/activate
-pip install -r requirements.txt -q
+"$VENV_DIR/bin/python" -m pip install -r requirements.txt -q
 
 # Make script executable
 chmod +x quark_aria2.py

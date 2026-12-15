@@ -22,6 +22,7 @@ Uses multiple concurrent connections to bypass per-connection speed limits for f
 git clone https://github.com/HZJ6/quark-dl.git
 cd quark-dl
 bash setup.sh
+source "${QUARK_VENV_DIR:-$HOME/.venvs/quark-dl}/bin/activate"
 ```
 
 Or manually:
@@ -38,6 +39,9 @@ You need your Quark Cloud Drive cookie to authenticate. Choose one method:
 ### Method 1: Auto login via browser (easiest)
 
 ```bash
+if [ -n "${VIRTUAL_ENV:-}" ]; then
+    export PLAYWRIGHT_BROWSERS_PATH="$VIRTUAL_ENV/playwright-browsers"
+fi
 pip install playwright
 playwright install firefox
 python3 quark_login.py
@@ -69,8 +73,8 @@ python3 quark_aria2.py -c "your_cookie_here" https://pan.quark.cn/s/xxxxx
 
 ### Desktop app
 
-After setting up your Quark sign-in, launch the app with
-`./venv/bin/python quark_gui.py` from the project folder. The app uses Tkinter,
+After setting up your Quark sign-in, activate the virtual environment and run
+`python quark_gui.py` from the project folder. The app uses Tkinter,
 `httpx`, and `aria2c`.
 
 Paste a share link, choose an output folder and connection count, then click
